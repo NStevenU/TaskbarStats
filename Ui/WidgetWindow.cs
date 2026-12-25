@@ -14,7 +14,9 @@ namespace TaskbarStats.Ui;
 internal sealed class WidgetWindow : IDisposable
 {
     const string ClassName = "TaskbarStatsWidget";
-    const uint TimerId = 1;
+    const uint TimerId = 1, RaiseTimerId = 2, FullscreenTimerId = 3;
+    const int RaiseChecks = 30, RaiseCheckMs = 10;       // after a window switch: watch the z-order for 0.3 s
+    const int FullscreenConfirmMs = 600;                 // a full-screen state shorter than this never hides the widget
 
     static WidgetWindow? s_instance;
     static readonly WndProc s_proc = StaticProc;
@@ -37,6 +39,11 @@ internal sealed class WidgetWindow : IDisposable
 
     RECT _lastTaskbar;
     bool _visible, _forceDraw = true;
+
+    WinEventProc? _winEvent;                              // kept in a field: the hook must not lose its delegate to the GC
+    IntPtr _winHook;
+    int _raiseLeft;
+    long _fullscreenSince = -1;
 
     public WidgetWindow(AppConfig cfg, SensorHub hub, IReadOnlyDictionary<string, IWidgetModule> mods)
     {
@@ -97,6 +104,8 @@ internal sealed class WidgetWindow : IDisposable
             throw new InvalidOperationException("CreateWindowEx failed: " + Marshal.GetLastWin32Error());
 
         _taskbarCreatedMsg = Native.RegisterWindowMessageW("TaskbarCreated");
+        _winEvent = (_, _, _, _, _, _, _) => ForegroundChanged();
+        _winHook = Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _winEvent, 0, 0, 0);
         Native.SetTimer(_hwnd, (UIntPtr)TimerId, (uint)_cfg.IntervalMs, IntPtr.Zero);
         Tick();
     }
@@ -124,6 +133,13 @@ internal sealed class WidgetWindow : IDisposable
         switch (m)
         {
             case Native.WM_TIMER:
+                if (w == (IntPtr)RaiseTimerId)
+                {
+                    RaiseAboveTaskbar();
+                    if (--_raiseLeft <= 0) Native.KillTimer(h, (UIntPtr)RaiseTimerId);
+                    return IntPtr.Zero;
+                }
+                if (w == (IntPtr)FullscreenTimerId) Native.KillTimer(h, (UIntPtr)FullscreenTimerId);
                 Tick();
                 return IntPtr.Zero;
 
@@ -169,7 +185,7 @@ internal sealed class WidgetWindow : IDisposable
     void Tick()
     {
         // Nothing to look at while a full-screen app/game owns the screen: no polling, no drawing.
-        if (IsFullscreenBusy())
+        if (FullscreenConfirmed())
         {
             if (_visible)
             {
@@ -215,10 +231,72 @@ internal sealed class WidgetWindow : IDisposable
             Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
     }
 
+    // ------------------------------------------------------------ z-order / full screen
+
+    /// <summary>
+    /// Another window was activated. The taskbar is itself topmost and climbs over the widget when it is clicked, some
+    /// moments after this event, so put the widget back at once instead of at the next tick.
+    /// </summary>
+    void ForegroundChanged()
+    {
+        if (!_visible) { Tick(); return; }                       // e.g. a full-screen app was left
+        RaiseAboveTaskbar();
+        _raiseLeft = RaiseChecks;
+        Native.SetTimer(_hwnd, (UIntPtr)RaiseTimerId, RaiseCheckMs, IntPtr.Zero);
+    }
+
+    void RaiseAboveTaskbar()
+    {
+        if (!_visible) return;
+        IntPtr tray = Native.FindWindowW("Shell_TrayWnd", null);
+        if (tray == IntPtr.Zero) return;
+        for (IntPtr h = Native.GetWindow(tray, Native.GW_HWNDPREV); h != IntPtr.Zero; h = Native.GetWindow(h, Native.GW_HWNDPREV))
+            if (h == _hwnd) return;                              // already above it
+        Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0,
+            Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+    }
+
+    /// <summary>True once a full-screen window has stayed for a moment; short flickers of the shell state are ignored.</summary>
+    bool FullscreenConfirmed()
+    {
+        if (!IsFullscreenBusy()) { _fullscreenSince = -1; return false; }
+        long now = Environment.TickCount64;
+        if (_fullscreenSince < 0)
+        {
+            _fullscreenSince = now;
+            Native.SetTimer(_hwnd, (UIntPtr)FullscreenTimerId, FullscreenConfirmMs + 50, IntPtr.Zero);
+        }
+        return now - _fullscreenSince >= FullscreenConfirmMs;
+    }
+
+    static readonly string[] ShellClasses =
+    {
+        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "XamlExplorerHostIslandWindow",
+        "ForegroundStaging", "Windows.UI.Core.CoreWindow",
+    };
+
+    /// <summary>
+    /// Windows' own "busy" state also shows up for the desktop and shell surfaces, so it only counts when a real
+    /// window covers the whole monitor the taskbar is on.
+    /// </summary>
     static bool IsFullscreenBusy()
     {
         // 2 = busy (full-screen app), 3 = D3D full-screen, 4 = presentation mode
-        return Native.SHQueryUserNotificationState(out int st) == 0 && st is 2 or 3 or 4;
+        if (Native.SHQueryUserNotificationState(out int st) != 0 || st is not (2 or 3 or 4)) return false;
+
+        IntPtr fg = Native.GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        var buf = new char[64];
+        string cls = new(buf, 0, Native.GetClassNameW(fg, buf, buf.Length));
+        if (Array.IndexOf(ShellClasses, cls) >= 0) return false;
+
+        IntPtr mon = Native.MonitorFromWindow(fg, Native.MONITOR_DEFAULTTONEAREST);
+        IntPtr tray = Native.FindWindowW("Shell_TrayWnd", null);
+        if (tray != IntPtr.Zero && Native.MonitorFromWindow(tray, Native.MONITOR_DEFAULTTONEAREST) != mon) return false;
+        var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+        if (!Native.GetMonitorInfoW(mon, ref mi) || !Native.GetWindowRect(fg, out var r)) return false;
+        var m = mi.rcMonitor;
+        return r.Left <= m.Left && r.Top <= m.Top && r.Right >= m.Right && r.Bottom >= m.Bottom;
     }
 
     /// <summary>
@@ -395,13 +473,15 @@ internal sealed class WidgetWindow : IDisposable
         Native.GetWindowRect(_hwnd, out var me);
         Native.GetCursorPos(out var cur);
         int ax = cur.X > me.Left && cur.X < me.Right ? cur.X : me.Left;
-        _popup = new DetailPopup(type, _hub, _cfg, _theme.Light, ax, tb.Top);
+        _popup = new DetailPopup(type, _hub, _cfg, _theme.Light, ax, tb.Top,
+            Rectangle.FromLTRB(me.Left, me.Top, me.Right, me.Bottom));
         _popup.FormClosed += (_, _) => { _popup = null; TrimMemory(); };
         _popup.Show();
     }
 
     public void Dispose()
     {
+        if (_winHook != IntPtr.Zero) { Native.UnhookWinEvent(_winHook); _winHook = IntPtr.Zero; }
         if (_hwnd != IntPtr.Zero && s_instance == this) s_instance = null;
         FreeSurface();
         _theme.Dispose();

@@ -48,14 +48,16 @@ internal sealed class ProcSampler
 
     public volatile ProcRow[] Rows = Array.Empty<ProcRow>();
     public bool WantGpu;
-    public volatile bool Busy;
+    int _busy;
+
+    /// <summary>Two samples were taken, so the per-second numbers are real.</summary>
+    public volatile bool HasRates;
 
     public void Sample()
     {
-        if (Busy) return;
-        Busy = true;
+        if (Interlocked.Exchange(ref _busy, 1) != 0) return;
         try { Run(); } catch { /* keep the previous rows */ }
-        Busy = false;
+        finally { Volatile.Write(ref _busy, 0); }
     }
 
     void Run()
@@ -126,6 +128,7 @@ internal sealed class ProcSampler
 
         foreach (int dead in _prev.Keys.Where(k => !seen.Contains(k)).ToList()) _prev.Remove(dead);
         Rows = byName.Values.ToArray();
+        if (dt > 0) HasRates = true;
     }
 
     static readonly Regex PidRx = new(@"pid_(\d+)_.*engtype_(\w+)", RegexOptions.Compiled);

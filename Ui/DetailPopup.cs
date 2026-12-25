@@ -71,7 +71,10 @@ internal sealed class DetailPopup : Form
     readonly int _anchorX, _anchorY;
     readonly System.Windows.Forms.Timer _timer = new(), _watch = new();
     readonly SensorKey[] _keys;
-    bool _wasActive;
+    readonly IntPtr _openedOver;                 // the window that was in front when the popup opened
+    readonly Rectangle _widget;
+    bool _wasActive, _closed;
+    int _rounds;                                 // process samples started
     float S => DeviceDpi / 96f;
 
     // palette
@@ -102,7 +105,7 @@ internal sealed class DetailPopup : Form
     float _y, _scroll, _contentH;
     int _bottomY;
 
-    public DetailPopup(string type, SensorHub hub, AppConfig cfg, bool light, int anchorX, int anchorY)
+    public DetailPopup(string type, SensorHub hub, AppConfig cfg, bool light, int anchorX, int anchorY, Rectangle widget)
     {
         Type = type;
         _hub = hub;
@@ -111,6 +114,9 @@ internal sealed class DetailPopup : Form
         _anchorX = anchorX;
         _anchorY = anchorY;
         _bottomY = anchorY;
+        _widget = widget;
+        _openedOver = Native.GetForegroundWindow();
+        ClickedOutside();                        // forget the click that opened us
 
         _fg = light ? Color.FromArgb(28, 28, 28) : Color.FromArgb(245, 245, 245);
         _dim = light ? Color.FromArgb(255, 96, 96, 100) : Color.FromArgb(255, 172, 172, 178);
@@ -151,17 +157,26 @@ internal sealed class DetailPopup : Form
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
 
-        Activated += (_, _) => _wasActive = true;
+        Activated += (_, _) => _wasActive |= Native.GetForegroundWindow() == Handle;    // "activated" also fires when Windows refused
         Deactivate += (_, _) => { if (_wasActive) Close(); };
-        // the click that opened us may not hand us the foreground; poll so clicking any other window always closes
-        _watch.Interval = 120;
+        // Windows may refuse to activate us (then Deactivate never comes), so also watch for a window switch and for clicks
+        _watch.Interval = 60;
         _watch.Tick += (_, _) =>
         {
-            bool mine = Native.GetForegroundWindow() == Handle;
-            if (mine) _wasActive = true;
-            else if (_wasActive) Close();
+            bool outside = ClickedOutside();
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == Handle) _wasActive = true;
+            else if (outside || _wasActive || (fg != IntPtr.Zero && fg != _openedOver)) Close();
         };
         _watch.Start();
+    }
+
+    /// <summary>A mouse button went down since the last call, outside this popup and the widget (which toggles it itself).</summary>
+    bool ClickedOutside()
+    {
+        bool down = false;
+        foreach (int vk in new[] { 1, 2, 4 }) down |= Native.GetAsyncKeyState(vk) != 0;       // left, right, middle
+        return down && Native.GetCursorPos(out var p) && !Bounds.Contains(p.X, p.Y) && !_widget.Contains(p.X, p.Y);
     }
 
     static string Pick(string want, string fallback)
@@ -182,7 +197,25 @@ internal sealed class DetailPopup : Form
         DwmSetWindowAttribute(Handle, 38, ref acrylic, 4);
         var m = new Margins { L = -1, R = -1, T = -1, B = -1 };
         DwmExtendFrameIntoClientArea(Handle, ref m);
+        Native.SendMessageW(Handle, WM_NCACTIVATE, (IntPtr)1, (IntPtr)(-1));
         Relayout();
+    }
+
+    const int WM_NCACTIVATE = 0x86;
+
+    /// <summary>Windows paints the backdrop of an inactive window flat grey: always report ourselves as active to it.</summary>
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_NCACTIVATE) m.WParam = (IntPtr)1;
+        base.WndProc(ref m);
+    }
+
+    /// <summary>New data arrived on a worker: show it now, not at the next tick.</summary>
+    void Refresh_()
+    {
+        if (_closed) return;
+        try { BeginInvoke(() => { if (!_closed) { Relayout(); Invalidate(); } }); }
+        catch (InvalidOperationException) { /* no window yet or already gone */ }
     }
 
     protected override void OnShown(EventArgs e)
@@ -203,6 +236,7 @@ internal sealed class DetailPopup : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        _closed = true;
         _timer.Stop();
         _timer.Dispose();
         _watch.Stop();
@@ -236,7 +270,7 @@ internal sealed class DetailPopup : Form
         {
             case "cpu": StartFreq(); break;
             case "gpu": _live = new LiveLhm(gpu: true); _procs.WantGpu = true; break;
-            case "mem": Task.Run(() => { _swap = SysInfo.ReadSwap(); _swapDone = true; }); break;
+            case "mem": Task.Run(() => { _swap = SysInfo.ReadSwap(); _swapDone = true; Refresh_(); }); break;
             case "disk": _live = new LiveLhm(storage: true); _drives = SysInfo.ReadDrives(); break;
             case "net": break;
             case "sensors": _live = new LiveLhm(cpu: true, mobo: true, gpu: true, mem: true, storage: true); break;
@@ -248,14 +282,28 @@ internal sealed class DetailPopup : Form
     {
         if (_freqBusy) return;
         _freqBusy = true;
-        Task.Run(() => { _freq = SysInfo.ReadFrequency(); _freqBusy = false; });
+        Task.Run(() => { _freq = SysInfo.ReadFrequency(); _freqBusy = false; Refresh_(); });
     }
 
     void CollectNow()
     {
         bool procs = Type is "cpu" or "gpu" or "mem" or "disk" && On("procs");
-        if (procs) Task.Run(_procs.Sample);
-        if (_live != null) Task.Run(_live.Update);
+        if (procs)
+        {
+            bool first = _rounds++ == 0;
+            Task.Run(() =>
+            {
+                _procs.Sample();
+                if (first && !_closed)                   // rates need two samples: take the second one soon
+                {
+                    Refresh_();
+                    Thread.Sleep(400);
+                    if (!_closed) _procs.Sample();
+                }
+                Refresh_();
+            });
+        }
+        if (_live is { } live) Task.Run(() => { live.Update(); Refresh_(); });
     }
 
     void Tick()
@@ -547,10 +595,11 @@ internal sealed class DetailPopup : Form
         // centred labels use the Left format; nudge by drawing again is unnecessary at this size
     }
 
-    void Procs(string title, Func<ProcRow, double> sel, Func<ProcRow, string> fmt, bool activeOnly = false)
+    void Procs(string title, Func<ProcRow, double> sel, Func<ProcRow, string> fmt, bool activeOnly = false, bool rate = true)
     {
         int n = Math.Clamp(_cfg.ProcessCount, 1, 15);
-        var rows = _procs.Rows.Where(p => !activeOnly || sel(p) > 0.05).OrderByDescending(sel).Take(n).ToArray();
+        bool ready = !rate || _procs.HasRates;
+        var rows = (ready ? _procs.Rows : Array.Empty<ProcRow>()).Where(p => !activeOnly || sel(p) > 0.05).OrderByDescending(sel).Take(n).ToArray();
         Title(title);
         var r = Card((activeOnly ? Math.Max(1, rows.Length) : n) * 28 + 8);
         if (!_draw) return;
@@ -566,7 +615,7 @@ internal sealed class DetailPopup : Form
             Txt(p.Name, _fText, _fg, r.X + 36, y, r.Width - 36 - 96, 28);
             Txt(fmt(p), _fBold, _fg, r.Right - 100, y, 88, 28, true);
         }
-        if (rows.Length == 0) Txt(activeOnly && _procs.Rows.Length > 0 ? "No activity" : "Reading…", _fText, _dim, r.X + 12, r.Y + 4, r.Width - 24, 28);
+        if (rows.Length == 0) Txt(ready && activeOnly && _procs.Rows.Length > 0 ? "No activity" : "Reading…", _fText, _dim, r.X + 12, r.Y + 4, r.Width - 24, 28);
     }
 
     // ------------------------------------------------------------------ formatting
@@ -683,7 +732,7 @@ internal sealed class DetailPopup : Form
             Rows(rows.ToArray());
         }
         if (On("history")) Chart("History", Pct(s[SensorKey.MemUsedPct]), H(SensorKey.MemUsedPct), 100);
-        if (On("procs")) Procs("Top processes", p => p.Mem, p => Bytes(p.Mem));
+        if (On("procs")) Procs("Top processes", p => p.Mem, p => Bytes(p.Mem), rate: false);
     }
 
     void Disk()
