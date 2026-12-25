@@ -145,6 +145,8 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc, uint pid, uint tid, uint flags);
     [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();
+    public const uint EVENT_OBJECT_REORDER = 0x8004, WINEVENT_SKIPOWNPROCESS = 2;
     public const uint EVENT_SYSTEM_FOREGROUND = 3, GW_HWNDPREV = 3, MONITOR_DEFAULTTONEAREST = 2;
     [DllImport("user32.dll")] public static extern IntPtr CreatePopupMenu();
     [DllImport("user32.dll")] public static extern bool DestroyMenu(IntPtr m);

@@ -42,7 +42,8 @@ internal sealed class WidgetWindow : IDisposable
     bool _visible, _forceDraw = true;
 
     WinEventProc? _winEvent;                              // kept in a field: the hook must not lose its delegate to the GC
-    IntPtr _winHook;
+    WinEventProc? _orderEvent;
+    IntPtr _winHook, _orderHook;
     int _raiseLeft;
     long _fullscreenSince = -1;
 
@@ -122,6 +123,10 @@ internal sealed class WidgetWindow : IDisposable
         _taskbarCreatedMsg = Native.RegisterWindowMessageW("TaskbarCreated");
         _winEvent = (_, _, _, _, _, _, _) => ForegroundChanged();
         _winHook = Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _winEvent, 0, 0, 0);
+        // The taskbar can also climb without a window switch (clicked again while it is active): the desktop's order changed.
+        _orderEvent = (_, _, hwnd, _, _, _, _) => { if (hwnd == Native.GetDesktopWindow()) RaiseAboveTaskbar(); };
+        _orderHook = Native.SetWinEventHook(Native.EVENT_OBJECT_REORDER, Native.EVENT_OBJECT_REORDER, IntPtr.Zero, _orderEvent, 0, 0,
+            Native.WINEVENT_SKIPOWNPROCESS);
         Native.SetTimer(_hwnd, (UIntPtr)TimerId, (uint)_cfg.IntervalMs, IntPtr.Zero);
         Tick();
     }
@@ -511,6 +516,7 @@ internal sealed class WidgetWindow : IDisposable
     public void Dispose()
     {
         if (_winHook != IntPtr.Zero) { Native.UnhookWinEvent(_winHook); _winHook = IntPtr.Zero; }
+        if (_orderHook != IntPtr.Zero) { Native.UnhookWinEvent(_orderHook); _orderHook = IntPtr.Zero; }
         if (_hwnd != IntPtr.Zero && s_instance == this) s_instance = null;
         FreeSurface();
         _theme.Dispose();
