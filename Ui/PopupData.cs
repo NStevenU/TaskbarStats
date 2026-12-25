@@ -38,7 +38,7 @@ internal sealed class ProcSampler
     [StructLayout(LayoutKind.Sequential)]
     struct IoCounters { public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes; }
 
-    sealed class Prev { public long Cpu; public ulong Read, Write; }
+    sealed class Prev { public long Created, Cpu; public ulong Read, Write; }
 
     readonly Dictionary<int, Prev> _prev = new();
     readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -90,9 +90,11 @@ internal sealed class ProcSampler
                 {
                     try
                     {
-                        bool isNew = !_prev.TryGetValue(pid, out var pv);
-                        if (isNew) _prev[pid] = pv = new Prev();
-                        if (GetProcessTimes(h, out _, out _, out long k, out long u))
+                        bool times = GetProcessTimes(h, out long created, out _, out long k, out long u);
+                        // process ids are reused: only the same start time means the same process
+                        bool isNew = !_prev.TryGetValue(pid, out var pv) || (times && pv.Created != created);
+                        if (isNew) _prev[pid] = pv = new Prev { Created = created };
+                        if (times)
                         {
                             long total = k + u;
                             if (!isNew && dt > 0) cpu = (total - pv!.Cpu) / 1e7 / dt / logical * 100.0;
@@ -102,8 +104,8 @@ internal sealed class ProcSampler
                         {
                             if (!isNew && dt > 0)
                             {
-                                rd = Math.Max(0, (double)(io.ReadBytes - pv!.Read) / dt);
-                                wr = Math.Max(0, (double)(io.WriteBytes - pv.Write) / dt);
+                                rd = io.ReadBytes > pv!.Read ? (io.ReadBytes - pv.Read) / dt : 0;
+                                wr = io.WriteBytes > pv.Write ? (io.WriteBytes - pv.Write) / dt : 0;
                             }
                             pv!.Read = io.ReadBytes;
                             pv.Write = io.WriteBytes;

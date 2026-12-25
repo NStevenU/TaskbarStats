@@ -9,6 +9,8 @@ public sealed unsafe class CpuMemProvider : SensorProvider
     readonly int _n = Math.Min(Environment.ProcessorCount, 64);
     ProcessorPerfInfo[] _prev, _cur;
     bool _havePrev;
+    long _prevMs;
+    const int MinGapMs = 200;      // CPU times advance in 15.6 ms steps: a shorter interval gives random numbers
 
     public CpuMemProvider()
     {
@@ -35,6 +37,10 @@ public sealed unsafe class CpuMemProvider : SensorProvider
 
     void ReadCpu(Snapshot s)
     {
+        long now = Environment.TickCount64;
+        if (_havePrev && now - _prevMs < MinGapMs) return;      // the values of the last reading are still good
+        _prevMs = now;
+
         int bytes = _n * sizeof(ProcessorPerfInfo);
         int status;
         fixed (ProcessorPerfInfo* p = _cur)

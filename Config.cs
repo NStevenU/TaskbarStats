@@ -158,9 +158,10 @@ public sealed class AppConfig
     public static AppConfig Load(string? overridePath = null)
     {
         string file = overridePath ?? FilePath;
-        try
+        bool mayWrite = overridePath == null;
+        if (File.Exists(file))
         {
-            if (File.Exists(file))
+            try
             {
                 var cfg = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(file), Json);
                 if (cfg != null && cfg.Version >= 3)
@@ -169,15 +170,22 @@ public sealed class AppConfig
                     cfg.Rows = cfg.Rows >= 2 ? 2 : 1;
                     cfg.ProcessCount = Math.Clamp(cfg.ProcessCount, 1, 15);
                     cfg.DisabledSections ??= new();
+                    cfg.DisabledComponents ??= new();
+                    cfg.Modules ??= new();
+                    cfg.Modules.RemoveAll(m => m == null);
                     cfg.Normalize();
                     return cfg;
                 }
             }
+            catch { /* damaged or unreadable: defaults for now */ }
+
+            // Never lose the user's file: the defaults replace it only once a copy is safe.
+            if (mayWrite)
+                try { File.Copy(file, file + ".bak", true); } catch { mayWrite = false; }
         }
-        catch { /* fall back to defaults on a corrupt file */ }
 
         var def = new AppConfig();
-        if (overridePath == null) def.Save();
+        if (mayWrite) def.Save();
         return def;
     }
 
@@ -188,7 +196,14 @@ public sealed class AppConfig
         try
         {
             Directory.CreateDirectory(Dir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json));
+            // write next to it and swap, so a crash or power cut never leaves half a file
+            string tmp = FilePath + ".tmp";
+            using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                f.Write(JsonSerializer.SerializeToUtf8Bytes(this, Json));
+                f.Flush(true);
+            }
+            File.Move(tmp, FilePath, true);
         }
         catch { /* read-only profile etc.: not fatal */ }
     }

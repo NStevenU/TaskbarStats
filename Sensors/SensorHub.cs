@@ -70,6 +70,9 @@ public sealed class SensorHub : IDisposable
 
     public Snapshot Current { get; } = new();
 
+    static readonly SensorKey[] Shared =
+        { SensorKey.CpuTemp, SensorKey.FanRpm, SensorKey.GpuLoad, SensorKey.GpuTemp, SensorKey.GpuMemUsedMb, SensorKey.GpuFanPct };
+
     public IReadOnlyList<SensorProvider> Providers => _providers;
 
     public void Add(SensorProvider p) => _providers.Add(p);
@@ -107,6 +110,9 @@ public sealed class SensorHub : IDisposable
     public void Update()
     {
         for (int i = 0; i < _wanted.Length; i++) _wanted[i] = _refs[i] > 0;
+
+        // Several providers share these keys and the later ones only fill gaps: start empty, or an old value would stay for ever.
+        foreach (var k in Shared) Current[k] = double.NaN;
 
         foreach (var p in _providers)
         {
