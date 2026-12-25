@@ -158,40 +158,58 @@ internal sealed class ProcSampler
     }
 }
 
-/// <summary>Process icons, cached by path (a few KB each).</summary>
+/// <summary>Process icons, cached by path (a few KB each) and read from the exe files on a worker.</summary>
 internal static class ProcIcons
 {
-    static readonly Dictionary<string, Bitmap?> Cache = new(StringComparer.OrdinalIgnoreCase);
+    static readonly Dictionary<string, Bitmap?> Cache = new(StringComparer.OrdinalIgnoreCase);     // null = none, or still loading
+    static int s_epoch;                                                                            // cleared caches ignore late icons
 
-    public static Bitmap? Get(string? path)
+    /// <summary>The icon, or null while there is none; <paramref name="loaded"/> runs on a worker when it arrives.</summary>
+    public static Bitmap? Get(string? path, Action loaded)
     {
         if (string.IsNullOrEmpty(path)) return null;
+        int epoch;
         lock (Cache)
         {
             if (Cache.TryGetValue(path, out var b)) return b;
-            Bitmap? bmp = null;
-            try
+            Cache[path] = null;
+            epoch = s_epoch;
+        }
+        Task.Run(() =>
+        {
+            var bmp = Load(path);
+            if (bmp == null) return;
+            lock (Cache)
             {
-                using var ic = Icon.ExtractAssociatedIcon(path);
-                if (ic != null)
-                {
-                    using var full = ic.ToBitmap();
-                    bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-                    using var g = Graphics.FromImage(bmp);
-                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(full, 0, 0, 32, 32);
-                }
+                if (epoch != s_epoch) { bmp.Dispose(); return; }
+                Cache[path] = bmp;
             }
-            catch { bmp = null; }
-            Cache[path] = bmp;
+            loaded();
+        });
+        return null;
+    }
+
+    static Bitmap? Load(string path)
+    {
+        try
+        {
+            using var ic = Icon.ExtractAssociatedIcon(path);
+            if (ic == null) return null;
+            using var full = ic.ToBitmap();
+            var bmp = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using var g = Graphics.FromImage(bmp);
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.DrawImage(full, 0, 0, 32, 32);
             return bmp;
         }
+        catch { return null; }
     }
 
     public static void Clear()
     {
         lock (Cache)
         {
+            s_epoch++;
             foreach (var b in Cache.Values) b?.Dispose();
             Cache.Clear();
         }

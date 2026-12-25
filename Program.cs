@@ -115,9 +115,9 @@ internal static class Program
         var layout = WidgetLayout.Build(cfg, mods, theme);
         foreach (var m in layout.Modules) hub.Subscribe(m.Needs);
 
-        hub.Update();
+        hub.UpdateNow();
         Thread.Sleep(700);            // CPU usage needs two samples
-        hub.Update();
+        hub.UpdateNow();
         foreach (var m in layout.Modules) m.Prepare(hub.Current);
 
         int w = (int)Math.Ceiling(layout.TotalWidth(theme) * scale);

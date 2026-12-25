@@ -74,6 +74,7 @@ internal sealed class DetailPopup : Form
     readonly IntPtr _openedOver;                 // the window that was in front when the popup opened
     readonly Rectangle _widget;
     bool _wasActive, _closed;
+    int _samples;                                // sensor readings seen since opening
     int _rounds;                                 // process samples started
     float S => DeviceDpi / 96f;
 
@@ -92,10 +93,11 @@ internal sealed class DetailPopup : Form
     volatile bool _swapDone;
     (double used, double size)? _swap;
     volatile bool _freqBusy;
-    List<SysInfo.Adapter> _adapters = new();
+    volatile bool _slowBusy;
+    volatile List<SysInfo.Adapter>? _adapters;           // null = not read yet
     readonly Dictionary<string, (long rx, long tx, long ms)> _adPrev = new();
-    readonly Dictionary<string, (double down, double up)> _adRate = new();
-    List<SysInfo.Drive> _drives = new();
+    volatile Dictionary<string, (double down, double up)> _adRate = new();       // replaced, never changed
+    volatile List<SysInfo.Drive>? _drives;
     bool _admin;
 
     // surface
@@ -150,7 +152,7 @@ internal sealed class DetailPopup : Form
         BackColor = Color.Black;
 
         _hub.Subscribe(_keys);
-        _hub.Update();
+        _hub.RequestUpdate(again: true);
 
         BeginCollect();
         _timer.Interval = Math.Max(1000, _cfg.IntervalMs);
@@ -271,11 +273,19 @@ internal sealed class DetailPopup : Form
             case "cpu": StartFreq(); break;
             case "gpu": _live = new LiveLhm(gpu: true); _procs.WantGpu = true; break;
             case "mem": Task.Run(() => { _swap = SysInfo.ReadSwap(); _swapDone = true; Refresh_(); }); break;
-            case "disk": _live = new LiveLhm(storage: true); _drives = SysInfo.ReadDrives(); break;
+            case "disk": _live = new LiveLhm(storage: true); break;
             case "net": break;
             case "sensors": _live = new LiveLhm(cpu: true, mobo: true, gpu: true, mem: true, storage: true); break;
         }
         CollectNow();
+    }
+
+    /// <summary>The sensors were read. The first readings are shown at once, later ones at the next tick.</summary>
+    public void SampleArrived()
+    {
+        if (_closed || ++_samples > 3) return;
+        if (_samples == 1) PushHistory();
+        Refresh_();
     }
 
     void StartFreq()
@@ -303,10 +313,21 @@ internal sealed class DetailPopup : Form
                 Refresh_();
             });
         }
+        if (Type is "disk" or "net" && !_slowBusy)       // a sleeping disk answers after seconds: never on the UI thread
+        {
+            _slowBusy = true;
+            Task.Run(() =>
+            {
+                try { if (Type == "disk") _drives = SysInfo.ReadDrives(); else UpdateAdapters(); }
+                catch { }
+                _slowBusy = false;
+                Refresh_();
+            });
+        }
         if (_live is { } live) Task.Run(() => { live.Update(); Refresh_(); });
     }
 
-    void Tick()
+    void PushHistory()
     {
         var s = _hub.Current;
         foreach (var k in _keys)
@@ -316,9 +337,12 @@ internal sealed class DetailPopup : Form
             l.Add(double.IsNaN(s[k]) ? 0f : (float)s[k]);
             if (l.Count > HistLen) l.RemoveAt(0);
         }
+    }
+
+    void Tick()
+    {
+        PushHistory();
         if (Type == "cpu") StartFreq();
-        if (Type == "net") UpdateAdapters();
-        if (Type == "disk") _drives = SysInfo.ReadDrives();
         CollectNow();
         Relayout();
         Invalidate();
@@ -326,17 +350,20 @@ internal sealed class DetailPopup : Form
 
     void UpdateAdapters()
     {
-        _adapters = SysInfo.ReadAdapters();
+        var list = SysInfo.ReadAdapters();
+        var rates = new Dictionary<string, (double down, double up)>();
         long now = Environment.TickCount64;
-        foreach (var a in _adapters)
+        foreach (var a in list)
         {
             if (_adPrev.TryGetValue(a.Name, out var p) && now > p.ms)
             {
                 double dt = (now - p.ms) / 1000.0;
-                _adRate[a.Name] = (Math.Max(0, (a.Rx - p.rx) / 1024.0 / dt), Math.Max(0, (a.Tx - p.tx) / 1024.0 / dt));
+                rates[a.Name] = (Math.Max(0, (a.Rx - p.rx) / 1024.0 / dt), Math.Max(0, (a.Tx - p.tx) / 1024.0 / dt));
             }
             _adPrev[a.Name] = (a.Rx, a.Tx, now);
         }
+        _adRate = rates;
+        _adapters = list;
     }
 
     // ------------------------------------------------------------------ geometry
@@ -608,7 +635,7 @@ internal sealed class DetailPopup : Form
         {
             if (i >= rows.Length) break;
             var p = rows[i];
-            var ico = ProcIcons.Get(p.Path);
+            var ico = ProcIcons.Get(p.Path, Refresh_);
             var ir = new RectangleF(r.X + 12, y + 6, 16, 16);
             if (ico != null) { _g.InterpolationMode = InterpolationMode.HighQualityBicubic; _g.DrawImage(ico, ir); }
             else Fill(ir, 4, _track);
@@ -742,9 +769,11 @@ internal sealed class DetailPopup : Form
         if (On("drives"))
         {
             Title("Drives");
-            var r = Card(Math.Max(1, _drives.Count) * 44 + 8);
+            var drives = _drives;
+            var r = Card(Math.Max(1, drives?.Count ?? 0) * 44 + 8);
             float y = r.Y + 6;
-            foreach (var d in _drives)
+            if (drives == null) Txt("Reading…", _fText, _dim, r.X + 12, y, r.Width - 24, 40);
+            foreach (var d in drives ?? new())
             {
                 double used = d.TotalGb - d.FreeGb;
                 Txt(d.Name + (d.Label.Length > 0 ? "  " + d.Label : ""), _fText, _fg, r.X + 12, y, r.Width * 0.55f, 20);
@@ -774,12 +803,14 @@ internal sealed class DetailPopup : Form
     void Net()
     {
         var s = _hub.Current;
+        var adapters = _adapters;
+        var rates = _adRate;
         Header("Network", "↓ " + Fmt_.Speed(s[SensorKey.NetDownKBs]), "Upload  " + KbRate(s[SensorKey.NetUpKBs]), "Download  " + KbRate(s[SensorKey.NetDownKBs]));
         if (On("ip"))
         {
             Title("Local IP");
-            var main = _adapters.FirstOrDefault(a => a.Ip != null);
-            Rows((main?.Kind ?? "Adapter", main?.Ip ?? "--"));
+            var main = adapters?.FirstOrDefault(a => a.Ip != null);
+            Rows((main?.Kind ?? "Adapter", main?.Ip ?? (adapters == null ? "Reading…" : "--")));
         }
         if (On("history"))
         {
@@ -789,13 +820,13 @@ internal sealed class DetailPopup : Form
         if (On("adapters"))
         {
             Title("Adapters");
-            int n = Math.Max(1, _adapters.Count);
+            int n = Math.Max(1, adapters?.Count ?? 0);
             var r = Card(n * 46 + 8);
             float y = r.Y + 4;
-            if (_adapters.Count == 0) Txt("No connected adapter", _fText, _dim, r.X + 12, y, r.Width - 24, 46);
-            foreach (var a in _adapters)
+            if (adapters is not { Count: > 0 }) Txt(adapters == null ? "Reading…" : "No connected adapter", _fText, _dim, r.X + 12, y, r.Width - 24, 46);
+            foreach (var a in adapters ?? new())
             {
-                _adRate.TryGetValue(a.Name, out var rt);
+                rates.TryGetValue(a.Name, out var rt);
                 Txt(a.Name, _fText, _fg, r.X + 12, y + 2, r.Width * 0.55f, 20);
                 Txt(a.Speed(), _fSmall, _dim, r.X + r.Width * 0.5f, y + 2, r.Width * 0.5f - 12, 20, true);
                 Txt($"{a.Kind}  {a.Ip ?? ""}", _fSmall, _dim, r.X + 12, y + 22, r.Width * 0.5f, 18);

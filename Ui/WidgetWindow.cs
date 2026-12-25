@@ -14,6 +14,7 @@ namespace TaskbarStats.Ui;
 internal sealed class WidgetWindow : IDisposable
 {
     const string ClassName = "TaskbarStatsWidget";
+    const uint WM_SAMPLE = 0x8001;                       // WM_APP + 1: the sensor worker has new values
     const uint TimerId = 1, RaiseTimerId = 2, FullscreenTimerId = 3;
     const int RaiseChecks = 30, RaiseCheckMs = 10;       // after a window switch: watch the z-order for 0.3 s
     const int FullscreenConfirmMs = 600;                 // a full-screen state shorter than this never hides the widget
@@ -66,9 +67,11 @@ internal sealed class WidgetWindow : IDisposable
         _layout = WidgetLayout.Build(cfg, Program.BuildModules(cfg), _theme);
         foreach (var m in _layout.Modules) _hub.Subscribe(m.Needs);
         Native.SetTimer(_hwnd, (UIntPtr)TimerId, (uint)cfg.IntervalMs, IntPtr.Zero);
+        foreach (var m in _layout.Modules) m.Prepare(_hub.Current);          // last known values until the next reading
         _lastTaskbar = default;
         _forceDraw = true;
         Tick();
+        _hub.RequestUpdate(again: true);
     }
 
     Theme MakeTheme() => new(_cfg.Theme switch
@@ -95,6 +98,8 @@ internal sealed class WidgetWindow : IDisposable
         };
         if (Native.RegisterClassExW(ref wc) == 0)
             throw new InvalidOperationException("RegisterClassEx failed: " + Marshal.GetLastWin32Error());
+
+        _hub.Updated += () => { if (_hwnd != IntPtr.Zero) Native.PostMessageW(_hwnd, WM_SAMPLE, IntPtr.Zero, IntPtr.Zero); };
 
         _hwnd = Native.CreateWindowExW(
             Native.WS_EX_LAYERED | Native.WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE,
@@ -141,6 +146,10 @@ internal sealed class WidgetWindow : IDisposable
                 }
                 if (w == (IntPtr)FullscreenTimerId) Native.KillTimer(h, (UIntPtr)FullscreenTimerId);
                 Tick();
+                return IntPtr.Zero;
+
+            case WM_SAMPLE:
+                ShowSample();
                 return IntPtr.Zero;
 
             case Native.WM_LBUTTONUP:
@@ -214,12 +223,9 @@ internal sealed class WidgetWindow : IDisposable
             layoutChanged = true;
         }
 
-        _hub.Update();
+        _hub.RequestUpdate();                                    // answers with WM_SAMPLE
 
-        bool changed = false;
-        foreach (var m in _layout.Modules) changed |= m.Prepare(_hub.Current);
-
-        if (changed || layoutChanged || _forceDraw || !_visible)
+        if (layoutChanged || _forceDraw || !_visible)
         {
             Render();
             Present(tb);
@@ -229,6 +235,21 @@ internal sealed class WidgetWindow : IDisposable
         // The taskbar is itself topmost and can climb over us when it is clicked.
         Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0,
             Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+    }
+
+    /// <summary>The worker finished a reading: redraw when something visible changed.</summary>
+    void ShowSample()
+    {
+        if (!_visible) return;                                   // shown again by a tick, which draws everything
+        var s = _hub.Current;
+        bool changed = false;
+        foreach (var m in _layout.Modules) changed |= m.Prepare(s);
+        if (changed && !_forceDraw)
+        {
+            Render();
+            Present(_lastTaskbar);
+        }
+        _popup?.SampleArrived();
     }
 
     // ------------------------------------------------------------ z-order / full screen
