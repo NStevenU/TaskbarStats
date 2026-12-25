@@ -42,6 +42,15 @@ public static class CustomSensors
         }
     }
 
+    /// <summary>Free the slots of sensors the configuration no longer mentions.</summary>
+    public static void Retain(IEnumerable<string> specs)
+    {
+        var keep = specs.Where(s => s.Length > 1 && s[0] == '@').Select(s => s.IndexOf('~') is var t && t > 0 ? s[1..t] : s[1..]).ToHashSet();
+        lock (Lock)
+            for (int i = 0; i < Max; i++)
+                if (Ids[i] is { } id && !keep.Contains(id)) Ids[i] = Names[i] = null;
+    }
+
     public static string? Id(SensorKey k) => IsCustom(k) && Index(k) < Max ? Ids[Index(k)] : null;
     public static string Name(SensorKey k) => IsCustom(k) && Index(k) < Max ? Names[Index(k)] ?? "?" : "?";
 
@@ -163,12 +172,11 @@ public sealed class LhmCustomProvider : SensorProvider
         string sig = string.Join(";", want.Select(k => CustomSensors.Id(k)));
         if (sig != _sig) { Close(); _sig = sig; _retryAt = DateTime.MinValue; }
 
+        // Slots are reused: a sensor that is not found must not show the value of the one before it.
+        foreach (var k in want) s[k] = double.NaN;
+
         if (_pc == null && DateTime.UtcNow >= _retryAt) Open(want);
-        if (_pc == null)
-        {
-            foreach (var k in want) s[k] = double.NaN;
-            return;
-        }
+        if (_pc == null) return;
 
         try
         {

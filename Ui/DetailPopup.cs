@@ -437,13 +437,13 @@ internal sealed class DetailPopup : Form
                 g.FillRectangle(b, w - 5 * S, ty + 2, 3 * S, Math.Max(24, th - 4));
             }
         }
-        catch (Exception ex) { try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "ts_error.log"), ex + "\n"); } catch { } }
+        catch (Exception ex) { Debug_.Log(ex); }
 
         IntPtr hdc = e.Graphics.GetHdc();
         try { Native.BitBlt(hdc, 0, 0, w, h, _dc, 0, 0, Native.SRCCOPY); }
         finally { e.Graphics.ReleaseHdc(hdc); }
 
-        if (Environment.GetEnvironmentVariable("TS_POPUPRECT") is { Length: > 0 } f)
+        if (Debug_.Hook("TS_POPUPRECT") is { Length: > 0 } f)
             try { File.WriteAllText(f, $"{Left},{Top},{Width},{Height}"); } catch { }
     }
 

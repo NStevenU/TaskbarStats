@@ -114,6 +114,13 @@ internal static class ModuleFactory
     /// <summary>Items whose sensor the user picks: readout blocks and graphs.</summary>
     public static bool IsSlotted(string item) => IsReadout(item) || IsGraph(item);
 
+    /// <summary>The sensor names inside a readout or graph item.</summary>
+    public static IEnumerable<string> SensorSpecs(string item)
+    {
+        item = item.Trim();
+        return IsReadout(item) ? item[3..].Split('|') : IsGraph(item) ? new[] { item[2..] } : Array.Empty<string>();
+    }
+
     public static bool ValidItem(string type, string item) =>
         type == "sensors" ? item == "label" || IsSlotted(item) : ItemNames(type).Contains(item);
 

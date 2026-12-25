@@ -64,6 +64,7 @@ internal sealed class WidgetWindow : IDisposable
         Fmt.Configure(cfg);
         _theme.Dispose();
         _theme = MakeTheme();
+        CustomSensors.Retain(cfg.Modules.SelectMany(m => m.Items ?? new()).SelectMany(ModuleFactory.SensorSpecs));
         _layout = WidgetLayout.Build(cfg, Program.BuildModules(cfg), _theme);
         foreach (var m in _layout.Modules) _hub.Subscribe(m.Needs);
         Native.SetTimer(_hwnd, (UIntPtr)TimerId, (uint)cfg.IntervalMs, IntPtr.Zero);
@@ -80,6 +81,16 @@ internal sealed class WidgetWindow : IDisposable
         "dark" => false,
         _ => Theme.SystemTaskbarIsLight(),
     });
+
+    /// <summary>Take over a changed taskbar theme; true when it changed.</summary>
+    bool FollowTheme()
+    {
+        if (_cfg.Theme is "light" or "dark" || Theme.SystemTaskbarIsLight() == _theme.Light) return false;
+        _theme.Dispose();
+        _theme = MakeTheme();
+        _forceDraw = true;
+        return true;
+    }
 
     public IntPtr Handle => _hwnd;
 
@@ -173,12 +184,7 @@ internal sealed class WidgetWindow : IDisposable
                 return IntPtr.Zero;
 
             case Native.WM_SETTINGCHANGE:
-                if (l != IntPtr.Zero && Marshal.PtrToStringUni(l) == "ImmersiveColorSet" && _cfg.Theme == "auto")
-                {
-                    _theme.Dispose();
-                    _theme = MakeTheme();
-                    _forceDraw = true;
-                }
+                if (l != IntPtr.Zero && Marshal.PtrToStringUni(l) == "ImmersiveColorSet" && FollowTheme()) Tick();
                 break;
 
             case Native.WM_DESTROY:
@@ -203,6 +209,8 @@ internal sealed class WidgetWindow : IDisposable
             }
             return;
         }
+
+        FollowTheme();          // Windows does not deliver the theme message to a program running as administrator
 
         bool layoutChanged = false;
 

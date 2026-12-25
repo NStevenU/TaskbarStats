@@ -23,7 +23,7 @@ internal static class Program
         Fmt.Configure(cfg);
 
         // "Run as administrator" setting: relaunch elevated (no prompt when the startup task exists)
-        if (ci < 0 && cfg.RunAsAdmin && !args.Contains("--snapshot") && !Elevation.IsAdmin() && Elevation.Relaunch(args)) return 0;
+        if (ci < 0 && cfg.RunAsAdmin && !args.Contains("--snapshot") && !args.Contains(Elevation.NoElevate) && !Elevation.IsAdmin() && Elevation.Relaunch(args)) return 0;
 
         using var hub = new SensorHub();
         hub.Add(new CpuMemProvider());

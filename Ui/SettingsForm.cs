@@ -131,12 +131,12 @@ internal sealed partial class SettingsForm : Form
                 Invalidate();
             }
             _ticks++;
-            if (_ticks >= 2 && Environment.GetEnvironmentVariable("TS_SHOT") is { Length: > 0 } f && !File.Exists(f))
+            if (_ticks >= 2 && Debug_.Hook("TS_SHOT") is { Length: > 0 } f && !File.Exists(f))
                 SaveShot(f);
         };
         _timer.Start();
 
-        if (Environment.GetEnvironmentVariable("TS_PAGE") is { Length: > 0 } pg) _page = pg;     // test hook
+        if (Debug_.Hook("TS_PAGE") is { Length: > 0 } pg) _page = pg;     // test hook
     }
 
     static bool FontFamilyExists(string name)
@@ -150,6 +150,8 @@ internal sealed partial class SettingsForm : Form
         _timer.Stop();
         _timer.Dispose();
         _thTheme?.Dispose();
+        foreach (var f in _fontCache.Values) if (!ReferenceEquals(f, _fBody)) f.Dispose();
+        _fontCache.Clear();
         _fBody.Dispose(); _fSmall.Dispose(); _fSemi.Dispose(); _fSec.Dispose(); _fBig.Dispose();
         FreeSurface();
         base.OnFormClosed(e);
@@ -213,7 +215,7 @@ internal sealed partial class SettingsForm : Form
 
     void UpdatePalette()
     {
-        _dark = Environment.GetEnvironmentVariable("TS_LIGHT") == "1" ? false : !AppsUseLight();   // TS_LIGHT: test hook
+        _dark = Debug_.Hook("TS_LIGHT") == "1" ? false : !AppsUseLight();   // TS_LIGHT: test hook
         var accent = SystemAccent(_dark);
         bool brightAccent = accent.GetBrightness() > 0.55f;
         _pal = _dark
@@ -339,7 +341,7 @@ internal sealed partial class SettingsForm : Form
         EnsureSurface(w, h);
 
         try { using var g = Graphics.FromImage(_surf!); Render(g); }
-        catch (Exception ex) { try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "ts_error.log"), ex + "\n"); } catch { } }
+        catch (Exception ex) { Debug_.Log(ex); }
 
         IntPtr hdc = e.Graphics.GetHdc();
         try { Native.BitBlt(hdc, 0, 0, w, h, _dc, 0, 0, Native.SRCCOPY); }      // keeps the alpha channel
@@ -596,7 +598,9 @@ internal sealed partial class SettingsForm : Form
         var items = ActiveItems(m);
         if (item >= items.Count || !ModuleFactory.IsReadout(items[item])) return;
         string old = Slots(items[item])[slot];
-        SetSlot(items, item, slot, d.Key.ToString());
+        // from another slot take the stored text: a picked sensor has no name of its own in SensorKey
+        bool fromSlot = d.Block >= 0 && d.Block < items.Count;
+        SetSlot(items, item, slot, fromSlot ? Slots(items[d.Block])[d.Slot] : d.Key.ToString());
         if (d.Block >= 0 && d.Block < items.Count) SetSlot(items, d.Block, d.Slot, old);     // swap when dragged from another slot
         m.Items = items;
         Commit();

@@ -359,7 +359,7 @@ internal static class SysInfo
             bool hybrid = e.Count > 0 && pCores.Count > 0;
             return new Freq(all.Average(), hybrid ? e.Average() : null, hybrid ? pCores.Average() : null);
         }
-        catch (Exception ex) { try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "ts_error.log"), "freq: " + ex + Environment.NewLine); } catch { } return null; }
+        catch (Exception ex) { Debug_.Log(ex); return null; }
     }
 
     // ------------------------------------------------------------------ drives / adapters

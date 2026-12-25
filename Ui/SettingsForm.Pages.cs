@@ -846,7 +846,8 @@ internal sealed partial class SettingsForm
                     _cfg.RunAsAdmin = !_cfg.RunAsAdmin;
                     Commit();
                 })),
-            ("Start with Windows", "Starts at sign-in as administrator (Task Scheduler, no prompt)",
+            ("Start with Windows", Autostart.IsInstalled ? "Starts at sign-in as administrator (Task Scheduler, no prompt)"
+                    : "Portable copy: starts at sign-in without administrator rights",
                 row => Switch(g, RightOf(row, 42, 21).X, RightOf(row, 42, 21).Y, _autoOn, () =>
                 {
                     bool want = !_autoOn;

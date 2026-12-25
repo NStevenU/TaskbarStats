@@ -75,7 +75,7 @@ Click a module on the taskbar to open its popup.
 
 CPU and motherboard sensors need administrator rights and the PawnIO driver. Windows counters (usage, memory, disks, network) and NVIDIA GPU data work without either.
 
-**Run as administrator** (settings → General) is on by default: when you open the app it asks for administrator rights, and with the startup task enabled it starts elevated without a UAC prompt.
+**Run as administrator** (settings → General) is on by default: when you open the app it asks for administrator rights, and with the startup task enabled it starts elevated without a UAC prompt. The portable copy starts at sign-in with normal rights instead, so CPU and motherboard sensors need opening it by hand; install it to have them from the start.
 
 ## Build
 

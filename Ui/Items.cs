@@ -94,7 +94,7 @@ internal static class Fmt
 
     public static SensorKey? ParseKey(string? name) =>
         name is { Length: > 0 } && name[0] == '@' ? CustomSensors.Register(name) :
-        Enum.TryParse<SensorKey>(name, ignoreCase: true, out var k) && k != SensorKey.Count && k != SensorKey.CpuCores
+        name is { Length: > 0 } && char.IsLetter(name[0]) && Enum.TryParse<SensorKey>(name, ignoreCase: true, out var k) && k != SensorKey.Count && k != SensorKey.CpuCores
             ? k : null;
 }
 
